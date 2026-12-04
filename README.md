@@ -46,13 +46,6 @@ Reference rows, mean over the 10 sessions:
 
 Some files refer to planning notes and to a third route that are not part of this repository.
 
-## Third-party code
-
-`routes/3dws/vendor/3d-world-simulator/` is not this project's work. It is the code released with the
-3D World Simulator paper (arXiv 2611.04492) by its authors, copied unchanged from
-`github.com/jwang771/3d-world-simulator` at commit `e17a08a` under its MIT licence, so that the port
-in `routes/3dws/ws360/` can be read next to the code it builds on.
-
 ## Not included
 
 - **Data.** Download the Deform360 object with `deform360/scripts/download.py`.
