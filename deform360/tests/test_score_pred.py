@@ -44,7 +44,7 @@ def test_identity_file_reproduces_direct_scoring():
     with tempfile.TemporaryDirectory() as d:
         p = write(d, pred, True)
         r = score_pred.score_file(p, s)
-        saved = json.loads(p.with_suffix(".json").read_text())
+        saved = json.loads(score_pred.score_path(p).read_text())
     pred32 = pred.astype(np.float32).astype(np.float64)  # the file format stores float32
     want = dict(metrics.score(pred32, s), **skill.score(pred32, s))
     for k, v in want.items():

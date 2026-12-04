@@ -137,6 +137,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--variant", action="append", default=[])
     ap.add_argument("--baselines", action="store_true")
+    ap.add_argument("--root", default="pred", help="pred (contract files) or dev (development runs)")
     a = ap.parse_args()
     sessions = {}
     results = {}
@@ -159,7 +160,7 @@ def main():
         results.update({k: {int(e): v for e, v in r.items()} for k, r in json.loads((HERE / "out" / "s2_baselines.json").read_text()).items()})
     for var in a.variant:
         res = {}
-        for f in sorted((HERE / "pred" / var).glob("*_test*.npz")):
+        for f in sorted((HERE / a.root / var).glob("*_test*.npz")):
             z = np.load(f, allow_pickle=False)
             meta = json.loads(str(z["meta"]))
             k = int(meta["test_session"])
@@ -169,9 +170,37 @@ def main():
             res[k] = score_one(pred, s)
             res[k]["fit_seconds"], res[k]["rollout_seconds"] = meta["fit_seconds"], meta["rollout_seconds"]
             print(var, k, f"M1 {res[k]['m1']:.3f} top5 {res[k]['m7_top']:.3f} cm", flush=True)
-        (HERE / "pred" / var / "scores.json").write_text(json.dumps(res, indent=0, default=float))
+        (HERE / a.root / var / "scores.json").write_text(json.dumps(res, indent=0, default=float))
         results[f"nodes {var}"] = res
+    # seed groups: <name>_s0, _s1, ... -> "<name> (mean of n seeds)", per session and per score
+    groups = {}
+    for name in list(results):
+        base, _, tail = name.rpartition("_s")
+        if name.startswith("nodes ") and tail.isdigit() and "." not in name:
+            groups.setdefault(base, []).append(name)
+    for base, names in groups.items():
+        if len(names) < 2:
+            continue
+        agg = {}
+        for e in range(10):
+            rows = [results[n][e] for n in names if e in results[n]]
+            if len(rows) == len(names):
+                agg[e] = {k: float(np.mean([r[k] for r in rows])) for k, v in rows[0].items()
+                          if isinstance(v, (int, float)) and all(r.get(k) is not None for r in rows)}
+        results[f"{base} (mean of {len(names)} seeds)"] = agg
+    # action gap (control C2): position skill with the right gripper minus with the wrong one
+    gap_md = []
+    for name in list(results):
+        if name.endswith(".swap") and name[:-5] in results:
+            right, wrong = results[name[:-5]], results[name]
+            d = [right[e]["pos_skill"] - wrong[e]["pos_skill"] for e in range(10) if e in right and e in wrong]
+            if d:
+                gap_md.append(f"| {name[:-5]} | " + " | ".join(f"{right[e]['pos_skill'] - wrong[e]['pos_skill']:+.0%}" if e in right and e in wrong else "—" for e in range(10))
+                              + f" | {np.mean(d):+.0%} | {sum(x > 0 for x in d)} of {len(d)} |")
     md = ["# Stage 2 results", ""] + table(results, "Held-out sessions (leave one session out within each mode)") + per_session(results)
+    if gap_md:
+        md += ["## Control C2: action gap (position skill, right gripper minus wrong gripper)", "",
+               "| model | " + " | ".join(f"s{e}" for e in range(10)) + " | mean | positive |", "|---|" + "---|" * 12] + gap_md + [""]
     tag = "_".join(a.variant) or "baselines"
     (HERE / "out" / f"s2_results_{tag}.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))

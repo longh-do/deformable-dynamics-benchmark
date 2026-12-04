@@ -9,7 +9,7 @@ Each file holds
   identity  bool               True if points[t, i] predicts tracked point i (then N = the session's point count)
   meta      str (JSON)         route, variant, mode, test_session, train_sessions, extra_data, hardware,
                                fit_seconds, rollout_seconds, notes
-and gets a JSON next to it (<mode>_test<k>.json) with the keys of evaluate.py's result files: the cm metrics
+and gets a JSON next to it (<mode>_test<k>.score.json; routes may keep their own <mode>_test<k>.json) with the keys of evaluate.py's result files: the cm metrics
 (metrics.score) and the skill scores (skill.score), plus the C1 start-state and C3 drift numbers. Without
 identity, only what needs no identity: M2, M8, per-phase M2, Chamfer skill, cloud motion skill, grasp cover.
 The variant is the folder name; `<variant>.swap` and `<variant>.idle` folders hold the C2 (wrong gripper,
@@ -38,6 +38,11 @@ OBJ = "163-bear"
 META_KEYS = ("route", "variant", "mode", "test_session", "train_sessions", "extra_data", "hardware",
              "fit_seconds", "rollout_seconds", "notes")
 NAME = re.compile(r"(onearm|twoarm)_test(\d+)\.npz")
+
+
+def score_path(path):
+    """Where the scores of prediction file `path` go: <mode>_test<k>.score.json next to it."""
+    return Path(path).with_suffix(".score.json")
 
 
 def load_pred(path):
@@ -113,7 +118,7 @@ def score_file(path, session=None):
     res.update(metrics.score(pred, s, identity))
     res.update(skill.score(pred, s, identity))
     res["score_s"] = time.perf_counter() - t0
-    path.with_suffix(".json").write_text(json.dumps(res, indent=1))
+    score_path(path).write_text(json.dumps(res, indent=1))
     return res
 
 
@@ -130,7 +135,7 @@ def main():
             print(f"REJECTED {f}: {e}")
             continue
         keys = ("pos_skill", "motion_skill", "chamfer_skill", "cloud_motion_skill") if r["identity"] else ("chamfer_skill", "cloud_motion_skill", "grasp_cover_skill")
-        print(f"{f}: " + ", ".join(f"{k} {r[k]:+.1%}" for k in keys) + f" -> {Path(f).with_suffix('.json').name}")
+        print(f"{f}: " + ", ".join(f"{k} {r[k]:+.1%}" for k in keys) + f" -> {score_path(Path(f)).name}")
     if failed:
         print(f"{failed} file(s) rejected")
     sys.exit(1 if failed else 0)

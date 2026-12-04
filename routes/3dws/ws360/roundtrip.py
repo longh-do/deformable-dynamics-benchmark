@@ -5,7 +5,7 @@ decoded, and read out as points:
 
     cells       centres of the occupied cells of the finest decoder level (vendor `WorldModel.particles`)
     gauss       centres of the Gaussians the head predicts on those cells (vendor `WorldModel.decode_raw`: all classes)
-    gauss_40k   a fixed random 40,000 of those (what a capped prediction file would hold)
+    gauss_40k   a random 40,000 of those (what a capped prediction file would hold; the report also tries other sizes)
 
 each for two definitions of "occupied": logit above 0 as released, and (suffix `_cal`) logit above ln 20. The occupancy
 loss weights occupied cells 20 times on this data (vendor `compute_occupancy_loss`: empty / occupied, capped at 20; the
@@ -24,7 +24,8 @@ from . import scoring
 from .points import SessionPoints
 from .train_vae import BEAR, encode, load
 
-SUBSAMPLE = 40000
+SUBSAMPLES = (40000,)
+REPORT_SUBSAMPLES = (10000, 20000, 40000, 80000, 160000)
 THRESHOLDS = {"": 0.0, "_cal": math.log(20.0)}
 
 
@@ -82,7 +83,7 @@ class Session:
         return cloud, decode_points(m, encode(m, cloud).half().float())
 
     @torch.no_grad()
-    def score(self, m, frames, per_frame=False, with_input=False):
+    def score(self, m, frames, per_frame=False, with_input=False, subsamples=SUBSAMPLES):
         """Mean over `frames` of M2 and M8 in mm per readout, and of the finest-level occupancy agreement.
         with_input: also score the cloud that went in (known from out/densify_report.md: about 1.3 mm M2, 0 M8)."""
         gen = torch.Generator().manual_seed(0)
@@ -96,7 +97,9 @@ class Session:
                 scene, gauss = d["scene" + tag], d["gauss" + tag]
                 inter, n_scene = int((scene & target).sum()), int(scene.sum())
                 row.update({"iou" + tag: inter / max(1, n_scene + row["target_cells"] - inter), "recall" + tag: inter / max(1, row["target_cells"]), "precision" + tag: inter / max(1, n_scene), "scene_cells" + tag: n_scene})
-                clouds.update({"cells" + tag: d["cells" + tag], "gauss" + tag: gauss, f"gauss{tag}_40k": gauss[torch.randperm(gauss.shape[0], generator=gen)[:SUBSAMPLE].to(gauss.device)]})
+                clouds.update({"cells" + tag: d["cells" + tag], "gauss" + tag: gauss})
+                order = torch.randperm(gauss.shape[0], generator=gen).to(gauss.device)
+                clouds.update({f"gauss{tag}_{n // 1000}k": gauss[order[:n]] for n in subsamples})
             for name, pts in clouds.items():
                 if pts.shape[0] == 0:
                     row[name] = dict(m2_mm=float("nan"), m8_mm=float("nan"), pred_to_true_mm=float("nan"), true_to_pred_mm=float("nan"), points=0)
@@ -124,7 +127,7 @@ def report(ckpt, sessions, every=5, example_dir=None):
     for ep in sessions:
         s = Session(BEAR, ep)
         frames = s.window(every)
-        r = s.score(m, frames, per_frame=True, with_input=True)
+        r = s.score(m, frames, per_frame=True, with_input=True, subsamples=REPORT_SUBSAMPLES)
         r["role"] = "train" if ep in cfg["train"] else "validation" if ep == cfg["val"] else "held out"
         torch.cuda.synchronize()
         t0 = time.time()

@@ -18,10 +18,17 @@ ROOT = HERE / "data" / "hf" / "processed"
 
 
 def episodes(obj):
+    import os
+    cache = os.environ.get("NODES_CACHE")
+    if cache:
+        return sorted(int(p.stem.split("_ep")[1]) for p in Path(cache).glob(f"{obj}_ep*.npz"))
     return sorted(int(p.name.split("_")[1]) for p in (ROOT / obj).glob("episode_*") if (p / "pcd_clean").exists())
 
 
 def load_extra(obj, ep):
+    cached = C.load_cached(obj, ep)
+    if cached is not None:
+        return cached
     d360 = C.d360
     ep_dir = ROOT / obj / f"episode_{ep}"
     meta = json.loads((ep_dir / "metadata.json").read_text())

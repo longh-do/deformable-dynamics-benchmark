@@ -133,9 +133,9 @@ class NodeGNN(nn.Module):
     rigid increments; node latents predict the body-frame displacement increments. Same call
     signature and outputs as NodeStepper."""
 
-    def __init__(self, d=64, layers=4, arms=2, chunk=4, k=8, grasp_mem=True, dropout=0.0, prior=False, **_):
+    def __init__(self, d=64, layers=4, arms=2, chunk=4, k=8, grasp_mem=True, dropout=0.0, prior=False, rigid_simple=False, **_):
         super().__init__()
-        self.arms, self.C, self.k, self.grasp_mem, self.prior = arms, chunk, k, grasp_mem, prior
+        self.arms, self.C, self.k, self.grasp_mem, self.prior, self.rigid_simple = arms, chunk, k, grasp_mem, prior, rigid_simple
         C = chunk
         n_node = 3 + 3 + 1 + 1 + 3 + arms * (3 + 1 + 3 + 1 + 3 * C + 3) + (arms * 8 if grasp_mem else 0) + (3 * C if prior else 0)
         n_edge = 3 + 1 + 3 + 1 + 1
@@ -149,7 +149,11 @@ class NodeGNN(nn.Module):
         self.drop = nn.Dropout(dropout)
         self.out_node = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 3 * C))
         self.out_glob = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 6 * C))
-        for head in (self.out_node, self.out_glob):
+        heads = [self.out_node, self.out_glob]
+        if rigid_simple:  # optional low-capacity rigid head: a few physical inputs only (no pooled node latents)
+            self.simple_glob = nn.Sequential(nn.Linear(n_glob + arms * 3, 32), nn.GELU(), nn.Linear(32, 6 * C))
+            heads.append(self.simple_glob)
+        for head in heads:
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
 
@@ -201,7 +205,10 @@ class NodeGNN(nn.Module):
             x = nrm(x + self.drop(upd(torch.cat([x, agg, z[:, None].expand(-1, K, -1)], -1))))
             z = z + gup(torch.cat([z, x.mean(1)], -1))
         du = self.out_node(x).view(B, K, C, 3) / VEL_S
-        rig = self.out_glob(z).view(B, C, 6)
+        if self.rigid_simple:  # glob_f + fingertip positions relative to the centroid (body frame)
+            rig = self.simple_glob(torch.cat([glob_f, (body(tips[:, 0] - c[:, None]) * POS_S * pres[:, 0]).flatten(1)], -1)).view(B, C, 6)
+        else:
+            rig = self.out_glob(z).view(B, C, 6)
         dth, dc = rig[..., :3] / 10, rig[..., 3:] / VEL_S
         if self.prior:
             dth, dc, du = dth + prior[0][..., :3], dc + prior[0][..., 3:], du + prior[1]

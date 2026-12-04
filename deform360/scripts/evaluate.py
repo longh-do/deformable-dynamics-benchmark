@@ -12,6 +12,7 @@ Writes results/<model>/<mode>_test<k>.json and regenerates out/results.md from a
 """
 import argparse
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -69,6 +70,8 @@ PCT_KEYS = {k for _, k in SKILL_COLS if not k.endswith("_mm")}
 
 
 def hardware():
+    if os.environ.get("D360_HARDWARE"):  # set by modal_eval.py for its cloud containers
+        return f"{os.environ['D360_HARDWARE']} (NumPy {np.__version__}, single process)"
     try:
         cpu = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
     except OSError:  # not macOS

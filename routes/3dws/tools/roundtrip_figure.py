@@ -19,7 +19,7 @@ import numpy as np
 from ws360 import grid
 
 OUT = Path(__file__).resolve().parents[1] / "out" / "roundtrip"
-TAG = "_cal"  # which occupancy threshold to draw: "" = logit 0 as released, "_cal" = logit ln 20 (ws360/roundtrip.py)
+TAG = ""  # which occupancy threshold to draw: "" = logit 0 as released (the one chosen), "_cal" = logit ln 20 (ws360/roundtrip.py)
 SLAB = 64  # the slab is one layer of 64^3 cells (8.2 mm), i.e. two layers of 128^3 cells
 
 

@@ -1,0 +1,160 @@
+"""Results tables for this route (out/results.md) in the form ../SCORING.md asks for, from the shared
+scorer's output (rescore.py -> scores_shared/): skills first with the reference rows, per-session
+position and motion skill with the paired comparison against grasp-falloff, controls C1-C3, then the
+old cm metrics as secondary columns, fit/rollout cost and the fitted numbers.
+
+Usage: .venv/bin/python -I report.py
+"""
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+DEFORM = HERE.parent.parent / "deform360"
+sys.path.insert(0, str(DEFORM / "scripts"))
+SC = HERE / "scores_shared"
+
+MODES = {"onearm": [0, 1, 2, 3, 4], "twoarm": [5, 6, 7, 8, 9]}
+ALL = MODES["onearm"] + MODES["twoarm"]
+BASELINES = ["static", "rigid_follow", "grasp_falloff", "pivot_falloff", "oracle_mean_pose", "oracle_shift", "oracle_rigid",
+             "truth_noise1mm"]
+ORACLES = {"oracle_mean_pose", "oracle_shift", "oracle_rigid", "truth_noise1mm"}
+SEEDED = {"full": ["full", "full.seed2", "full.seed3"],  # headline = mean over seeds (SCORING.md C5)
+          "full.ens8": ["full.ens8", "full.seed2.ens8", "full.seed3.ens8"]}  # post-hoc layout ensemble
+SKILLS = [("position", "pos_skill"), ("motion", "motion_skill"), ("peak", "peak_skill"), ("end state", "end_skill"),
+          ("grasped region", "grasp_skill"), ("held", "held_skill"), ("after release", "after_release_skill"),
+          ("hit≤50%", "hit50"), ("Chamfer", "chamfer_skill"), ("cloud motion", "cloud_motion_skill")]
+CM = [("M1", "m1_cm"), ("top 5%", "m7_top_cm"), ("other 95%", "m7_rest_cm"), ("M4 end", "m4_end_cm"),
+      ("M2", "m2_chamfer_cm"), ("M8", "m8_cover_cm"), ("M1 held", "m1_held_cm"), ("M1 after", "m1_after_release_cm")]
+
+
+def load():
+    """{variant: {k: record}} with record = dict(skills, shared, gap, idle_mm, fit_s, roll_s, params)."""
+    rows = {}
+    for p in sorted(SC.glob("_baselines/*.json")):
+        r = json.loads(p.read_text())
+        name = r["meta"]["variant"]
+        rec = dict(skills=r["skills"], shared=r["shared"], params=r.get("params"))
+        if "swap" in r:
+            rec["gap"] = r["skills"]["pos_skill"] - r["swap"]["pos_skill"]
+            rec["idle_mm"] = r["idle"]["last_disp_mean_mm"]
+        rows.setdefault(name, {})[r["meta"]["test_session"]] = rec
+    for p in sorted(SC.glob("*/*.json")):
+        v = p.parent.name
+        if v.startswith("_") or v.endswith((".swap", ".idle")):
+            continue
+        r = json.loads(p.read_text())
+        k = r["meta"]["test_session"]
+        rec = dict(skills=r["skills"], shared=r["shared"], fit_s=r["meta"].get("fit_seconds"),
+                   roll_s=r["meta"].get("rollout_seconds"))
+        sw, idle = SC / f"{v}.swap" / p.name, SC / f"{v}.idle" / p.name
+        if sw.exists():
+            rec["gap"] = r["skills"]["pos_skill"] - json.loads(sw.read_text())["skills"]["pos_skill"]
+        if idle.exists():
+            rec["idle_mm"] = json.loads(idle.read_text())["skills"]["last_disp_mean_mm"]
+        fit = HERE / "fits" / v / p.name
+        if fit.exists():
+            rec["params"] = json.loads(fit.read_text())["params"]
+        rows.setdefault(v, {})[k] = rec
+    for name, members in SEEDED.items():  # mean over seeds, per session, where all seeds exist
+        if all(m in rows for m in members):
+            common = set.intersection(*(set(rows[m]) for m in members))
+            agg = {}
+            for k in common:
+                recs = [rows[m][k] for m in members]
+                avg = lambda part: {key: float(np.mean([r[part][key] for r in recs])) for key in recs[0][part]
+                                    if all(isinstance(r[part].get(key), (int, float)) and r[part].get(key) is not None for r in recs)}
+                agg[k] = dict(skills=avg("skills"), shared=avg("shared"),
+                              gap=float(np.mean([r.get("gap", np.nan) for r in recs])),
+                              idle_mm=float(np.mean([r.get("idle_mm", np.nan) for r in recs])),
+                              fit_s=float(np.mean([r["fit_s"] for r in recs])), roll_s=float(np.mean([r["roll_s"] for r in recs])))
+            rows[f"{name} (mean of {len(members)} seeds)"] = agg
+    return rows
+
+
+def write():
+    import skill
+    rows = load()
+    order = [f"baseline: {b}" for b in BASELINES]
+    seeds_rows = [k for k in rows if "mean of" in k]
+    variants = [v for v in order if v in rows] + seeds_rows + sorted(v for v in rows if v not in order and v not in seeds_rows)
+    pct = lambda x: "—" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:+.0%}"
+
+    def mean(g, eps, key, part="skills"):
+        v = [g[e][part].get(key) if part else g[e].get(key) for e in eps if e in g]
+        v = [x for x in v if x is not None and not (isinstance(x, float) and np.isnan(x))]
+        return float(np.mean(v)) if v else None
+
+    out = ["# Springs route: results", "",
+           "Generated by `report.py` from `scores_shared/` (shared scorer: deform360 `metrics.score` + `skill.score`, rubric",
+           "`../SCORING.md`). Skill = share of the no-motion error removed (0% = a bear that never moves, 100% = perfect).",
+           "Baselines rebuilt from `deform360/results` and scored the same way; `oracle_rigid` reads the truth (ceiling).",
+           "n = sessions present. Action gap = position skill with the right gripper minus with the next session's (C2);",
+           "idle = mean point displacement at the last frame with the gripper held at its frame-0 pose (C3).", ""]
+    for title, eps in (("All 10 sessions", ALL), ("One-arm (sessions 0–4)", MODES["onearm"]), ("Two-arm (sessions 5–9)", MODES["twoarm"])):
+        out += [f"## Skills: {title}", "",
+                "| Model | n | " + " | ".join(c for c, _ in SKILLS) + " | sessions < 0 | action gap | idle mm |",
+                "|---|---|" + "---|" * (len(SKILLS) + 3)]
+        for v in variants:
+            g = rows[v]
+            have = [e for e in eps if e in g]
+            if not have:
+                continue
+            worse = sum(1 for e in have if g[e]["skills"]["pos_skill"] < -1e-9)
+            gap, idle = mean(g, have, "gap", None), mean(g, have, "idle_mm", None)
+            label = (f"{v} (reads the truth: ceiling)" if v.endswith(".insample") or v.split(": ")[-1] in ORACLES else v)
+            out.append(f"| {label} | {len(have)} | " + " | ".join(pct(mean(g, have, k)) for _, k in SKILLS)
+                       + f" | {worse} of {len(have)} | {pct(gap)} | " + ("—" if idle is None else f"{idle:.2f}") + " |")
+        out.append("")
+    ref = rows.get("baseline: grasp_falloff", {})
+    for title, key in (("Position skill per session", "pos_skill"), ("Motion skill per session", "motion_skill"),
+                       ("End-state skill per session", "end_skill"), ("Grasped-region skill per session", "grasp_skill")):
+        out += [f"## {title}", "", "| Model | " + " | ".join(f"s{e}" for e in ALL) + " | mean | vs grasp-falloff: wins, mean diff, p |",
+                "|---|" + "---|" * (len(ALL) + 2)]
+        for v in variants:
+            g = rows[v]
+            vals = [g[e]["skills"].get(key) if e in g else None for e in ALL]
+            got = [x for x in vals if x is not None]
+            if not got:
+                continue
+            cmp_ = "—"
+            if None not in vals and v != "baseline: grasp_falloff" and all(e in ref for e in ALL):
+                d = np.array(vals) - np.array([ref[e]["skills"][key] for e in ALL])
+                cmp_ = f"{int((d > 0).sum())} of 10, {d.mean():+.1%}, p = {skill.signflip_p(d):.3f}"
+            out.append(f"| {v} | " + " | ".join(pct(x) for x in vals) + f" | {pct(np.mean(got))} | {cmp_} |")
+        out.append("")
+    out += ["## Secondary: cm metrics (mean ± sample std over folds)", ""]
+    for mode, eps in MODES.items():
+        out += [f"### {mode}", "", "| Model | n | " + " | ".join(c for c, _ in CM) + " | fit s | rollout s |",
+                "|---|---|" + "---|" * (len(CM) + 2)]
+        for v in variants:
+            g = rows[v]
+            folds = [g[e] for e in eps if e in g]
+            if not folds:
+                continue
+            cells = []
+            for _, k in CM:
+                x = [f["shared"][k] for f in folds if f["shared"].get(k) is not None]
+                cells.append(f"{np.mean(x):.2f} ± {np.std(x, ddof=1) if len(x) > 1 else 0:.2f}" if x else "—")
+            fit = [f["fit_s"] for f in folds if f.get("fit_s")]
+            rs = [f["roll_s"] for f in folds if f.get("roll_s")]
+            out.append(f"| {v} | {len(folds)} | " + " | ".join(cells) + " | " + (f"{np.mean(fit):.0f}" if fit else "—")
+                       + " | " + (f"{np.mean(rs):.2f}" if rs else "—") + " |")
+        out.append("")
+    out += ["## Fitted numbers per fold", ""]
+    for v in variants:
+        if v.startswith("baseline") or "mean of" in v:
+            continue
+        for e in ALL:
+            p = rows[v].get(e, {}).get("params")
+            if p:
+                out.append(f"- {v}, test {e}: " + ", ".join(f"{n}={p[n]:.3g}" for n in sorted(p)))
+    (HERE / "out").mkdir(exist_ok=True)
+    (HERE / "out" / "results.md").write_text("\n".join(out) + "\n")
+    return "\n".join(out)
+
+
+if __name__ == "__main__":
+    print(write())

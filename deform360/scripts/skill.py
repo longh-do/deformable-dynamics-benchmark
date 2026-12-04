@@ -69,7 +69,7 @@ def identity_skills(pred, s):
 
 def _cd(tree_a, a, tree_b, b):
     """Symmetric mean nearest-neighbour distance (metrics.cloud's M2) between point sets a and b."""
-    return 0.5 * (tree_b.query(a, workers=-1)[0].mean() + tree_a.query(b, workers=-1)[0].mean())
+    return 0.5 * (tree_b.query(a, workers=metrics.WORKERS)[0].mean() + tree_a.query(b, workers=metrics.WORKERS)[0].mean())
 
 
 def cloud_skills(pred, s):
@@ -91,19 +91,18 @@ def cloud_skills(pred, s):
     p = {t: pred[t][~np.isnan(pred[t]).any(-1)] for t in frames}
     tp = {t: cKDTree(p[t]) for t in frames}
     tg = {t: cKDTree(gt[t]) for t in frames}
-    cd = cd0 = cov = cov0 = 0.0
+    cd = {}
+    cd0 = cov = cov0 = 0.0
     for t in frames:
-        to_pred = tp[t].query(gt[t], workers=-1)[0]  # each true point -> nearest predicted point
-        to_g0 = tree0.query(gt[t], workers=-1)[0]
-        cd += 0.5 * (tg[t].query(p[t], workers=-1)[0].mean() + to_pred.mean())
-        cd0 += 0.5 * (tg[t].query(g0, workers=-1)[0].mean() + to_g0.mean())
+        to_pred = tp[t].query(gt[t], workers=metrics.WORKERS)[0]  # each true point -> nearest predicted point
+        to_g0 = tree0.query(gt[t], workers=metrics.WORKERS)[0]
+        cd[t] = 0.5 * (tg[t].query(p[t], workers=metrics.WORKERS)[0].mean() + to_pred.mean())
+        cd0 += 0.5 * (tg[t].query(g0, workers=metrics.WORKERS)[0].mean() + to_g0.mean())
         cov += to_pred[top].mean()
         cov0 += to_g0[top].mean()
-    mot = mot0 = 0.0
-    for t in range(w0, T - k):
-        mot += _cd(tp[t + k], p[t + k], tg[t + k], gt[t + k])
-        mot0 += _cd(tp[t], p[t], tg[t + k], gt[t + k])  # the prediction frozen at its frame t
-    return dict(chamfer_skill=skill(cd, cd0), cloud_motion_skill=skill(mot, mot0), grasp_cover_skill=skill(cov, cov0))
+    mot = sum(cd[t + k] for t in range(w0, T - k))  # = CD(pred(t + k), g(t + k)), already computed
+    mot0 = sum(_cd(tp[t], p[t], tg[t + k], gt[t + k]) for t in range(w0, T - k))  # the prediction frozen at its frame t
+    return dict(chamfer_skill=skill(sum(cd.values()), cd0), cloud_motion_skill=skill(mot, mot0), grasp_cover_skill=skill(cov, cov0))
 
 
 def start_and_drift(pred, s, identity=True):
@@ -120,7 +119,7 @@ def start_and_drift(pred, s, identity=True):
         d = np.linalg.norm(pred[-1] - pred[0], axis=-1)
     else:
         out = dict(frame0_chamfer_m=float(_cd(cKDTree(first), first, cKDTree(g0), g0)))
-        d = cKDTree(first).query(last, workers=-1)[0]
+        d = cKDTree(first).query(last, workers=metrics.WORKERS)[0]
     out.update(last_disp_mean_mm=float(d.mean() * 1000), last_disp_p95_mm=float(np.percentile(d, 95) * 1000))
     return out
 

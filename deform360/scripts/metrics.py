@@ -7,6 +7,8 @@ pred and gt are (T, N, 3). M1, M4, M5 and M7 need pred to keep point corresponde
 M2 (Chamfer) and M8 (coverage of the most-moved region) do not. Skill scores (routes/SCORING.md)
 are in skill.py. Tests: tests/test_metrics.py.
 """
+import os
+
 import numpy as np
 from scipy.ndimage import binary_erosion
 from scipy.spatial import cKDTree
@@ -21,6 +23,8 @@ CLOSED_FRAC = 0.15  # M5: closed if opening <= closed level + 15% of the way to 
 # an arm whose two opening levels are less than 1.5 cm apart has no closed frames
 MIN_FRAMES, EDGE_FRAMES, MIN_GAP = 30, 3, 0.015
 TOP_FRAC = 0.05  # M7 / M8: the session's most-moved 5% of points
+# threads for nearest-neighbour queries; -1 = all cores. Set D360_WORKERS in containers that see more cores than they own
+WORKERS = int(os.environ.get("D360_WORKERS", -1))
 
 
 def point_error(pred, gt):
@@ -36,8 +40,8 @@ def cloud(pred, gt, region=None):
     cd, cover = np.empty(len(gt)), np.full(len(gt), np.nan)
     for t in range(len(gt)):
         p = pred[t][~np.isnan(pred[t]).any(-1)]
-        d_pg = cKDTree(gt[t]).query(p, workers=-1)[0]
-        d_gp = cKDTree(p).query(gt[t], workers=-1)[0]
+        d_pg = cKDTree(gt[t]).query(p, workers=WORKERS)[0]
+        d_gp = cKDTree(p).query(gt[t], workers=WORKERS)[0]
         cd[t] = 0.5 * (d_pg.mean() + d_gp.mean())
         if region is not None:
             cover[t] = d_gp[region].mean()

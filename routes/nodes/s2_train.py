@@ -147,12 +147,12 @@ def points(S, R, t, U):
 def make_net(args):
     if args.arch == "gnn":
         return NodeGNN(d=args.d, layers=args.layers, chunk=args.chunk, grasp_mem=args.grasp_mem, dropout=args.dropout,
-                       prior=args.prior is not None)
+                       prior=args.prior is not None, rigid_simple=getattr(args, "rigid_simple", False))
     return NodeStepper(d=args.d, layers=args.layers, chunk=args.chunk, grasp_mem=args.grasp_mem, restpos=not args.no_restpos,
                        dropout=args.dropout, prior=args.prior is not None)
 
 
-def train(sessions, args, dev, log):
+def train(sessions, args, dev, log, n_extra=0):
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
     net = make_net(args).to(dev)
@@ -166,7 +166,15 @@ def train(sessions, args, dev, log):
                 pool.append(training_session(s, args.K, args.sigma, start=int(rng.integers(len(s.points[0]))),
                                              mirror=bool(rng.random() < 0.5), rng=rng, dev=dev, prior=args.prior_params))
         return pool
+    n_bear = len(sessions) - n_extra
+
+    def pool_weights():
+        # bear training sessions get `bear_frac` of the draws, extra objects share the rest
+        w = np.array([args.bear_frac / n_bear] * (n_bear * args.node_sets)
+                     + ([(1 - args.bear_frac) / n_extra] * (n_extra * args.node_sets) if n_extra else []), dtype=float)
+        return w / w.sum()
     pool = build_pool()
+    pool_p = pool_weights()
     t0 = time.time()
     for it in range(args.iters):
         if it and it % args.refresh == 0:
@@ -175,7 +183,7 @@ def train(sessions, args, dev, log):
         H = int(min(args.H_max, max(1, round(args.H_max ** min(1.0, frac / 0.7)))))  # 1 -> H_max over 70% of training
         loss_tot = 0.0
         opt.zero_grad()
-        for S in rng.choice(pool, args.batch_sessions, replace=False):
+        for S in rng.choice(pool, args.batch_sessions, replace=False, p=pool_p):
             T, Cn = S["T"], args.chunk
             s_ = int(rng.choice(args.train_strides)) if args.train_strides else args.stride  # speed augmentation
             hi = max(1, T - H * Cn * s_)
@@ -257,10 +265,13 @@ def main():
     ap.add_argument("--d", type=int, default=128)
     ap.add_argument("--layers", type=int, default=4)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--extra", default="", help="other Deform360 objects to add to training (downloaded with data_extra.py)")
+    ap.add_argument("--bear_frac", type=float, default=0.5, help="share of training draws from the bear sessions when --extra is used")
     ap.add_argument("--grasp_mem", action="store_true", help="node inputs: positions if rigidly held since the grasp started")
     ap.add_argument("--no_restpos", action="store_true", help="drop the node's frame-0 position on the body (where-on-the-bear feature)")
     ap.add_argument("--dropout", type=float, default=0.0)
     ap.add_argument("--arch", default="tf", choices=["tf", "gnn"])
+    ap.add_argument("--rigid_simple", action="store_true", help="gnn: rigid motion from a few physical inputs only")
     ap.add_argument("--prior", default=None, choices=[None, "b2"], help="learn corrections to worker 1's grasp-falloff (fold's own fitted parameters)")
     ap.add_argument("--wd", type=float, default=1e-4)
     ap.add_argument("--device", default="cpu")
@@ -286,8 +297,17 @@ def main():
 
     log(f"train {train_eps} -> test {args.test}; args {vars(args)}")
     sessions = [C.load(e) for e in train_eps]
+    extra = []
+    if args.extra:
+        import s2_extra as X
+        for obj in args.extra.split(","):
+            for ep in X.episodes(obj):
+                e = X.load_extra(obj, ep)
+                if e is not None and e.events["near"] is not None:
+                    extra.append(e)
+        log(f"extra training sessions: {len(extra)} from {args.extra}")
     t0 = time.time()
-    net = train(sessions, args, dev, log)
+    net = train(sessions + extra, args, dev, log, n_extra=len(extra))
     fit_s = time.time() - t0
     s = C.load(args.test)
     start, grip = C.d360.model_inputs(s)  # the only test-session data the model sees
@@ -297,15 +317,35 @@ def main():
     sc = C.scores(pred, s)
     log(f"test s{args.test}: M1 {sc['m1']:.3f}  top5 {sc['m7_top']:.3f}  rest {sc['m7_rest']:.3f}  M4 {sc['m4']:.3f} cm")
     meta = dict(route="nodes", variant=args.variant, mode=args.mode, test_session=args.test, train_sessions=train_eps,
-                extra_data="none", hardware=f"{platform.machine()} {args.device} (torch {torch.__version__})",
+                extra_data=(args.extra or "none"), hardware=f"{platform.machine()} {args.device} (torch {torch.__version__})",
                 fit_seconds=fit_s, rollout_seconds=roll_s,
                 notes=f"node-state transformer stepper, K={args.K} sigma={args.sigma} stride={args.stride}; open loop from frame 0; args {vars(args)}")
     np.savez_compressed(out_dir / f"{args.mode}_test{args.test}.npz", points=pred.astype(np.float32), identity=np.array(True),
                         meta=np.array(json.dumps(meta)))
     torch.save(net.state_dict(), out_dir / f"{args.mode}_test{args.test}.pt")
-    (out_dir / f"{args.mode}_test{args.test}.json").write_text(json.dumps(dict(meta=meta, scores={k: v for k, v in sc.items() if k != "m1_frames"},
+    (out_dir / f"{args.mode}_test{args.test}.json").write_text(json.dumps(dict(meta=meta, args=vars(args), scores={k: v for k, v in sc.items() if k != "m1_frames"},
                                                                                 m1_frames=sc["m1_frames"]), indent=1))
 
 
 if __name__ == "__main__":
     main()
+
+
+def load_saved(json_path, dev="cpu"):
+    """Rebuild a trained model and its args from <run>.json + <run>.pt (written by main())."""
+    d = json.loads(Path(json_path).read_text())
+    if "args" in d:
+        args = d["args"]
+    else:  # older runs: args only inside the notes string
+        txt = d["meta"]["notes"].split("args ")[1]
+        args = json.loads(txt.replace("'", '"').replace("True", "true").replace("False", "false").replace("None", "null"))
+    defaults = dict(grasp_mem=False, no_restpos=False, dropout=0.0, arch="tf", prior=None, prior_params=None, train_strides=[],
+                    rigid_simple=False, extra="", bear_frac=0.5)
+    A = type("A", (), {**defaults, **args})
+    if A.prior == "b2" and not A.prior_params:
+        meta = d["meta"]
+        A.prior_params = json.loads((C.DEFORM / "results" / "grasp_falloff" / f"{meta['mode']}_test{meta['test_session']}.json").read_text())["params"]
+    net = make_net(A)
+    net.load_state_dict(torch.load(Path(json_path).with_suffix(".pt"), map_location=dev))
+    return net.to(dev).eval(), A, d["meta"]
+

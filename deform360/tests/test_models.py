@@ -189,17 +189,25 @@ def test_release_at_partial_opening():
     assert grasps(gripper(TWO), cube(), release=0.4) == grasps(gripper(TWO), cube())  # flat openings: no change
 
 
-def test_models_fit_release_threshold():
-    g = gripper([partial_arm()])
-    truth = cube()[None] + 0.7 * RigidFollow(release=0.6).held_shift(start(), g)[:, None]
-    assert not np.allclose(truth, cube()[None] + 0.7 * RigidFollow().held_shift(start(), g)[:, None])  # it matters
-    m = RigidFollow()
-    p = m.fit([session(g, truth)])
-    assert p["release"] == 0.6 and np.isclose(p["alpha"], 0.7), p  # 0.5 ties with 0.6; the more conservative is kept
+def test_release_fitted_to_departure():
+    from models.grasp import departures, fit_release
+    tips, o = partial_arm()
+    tips[56:] += np.array([0.0, 0.01, 0.0]) * (np.arange(56, T) - 55)[:, None]  # moves off right after the partial opening
+    g = gripper([(tips, o)])
     truth = GraspFalloff(sigma=0.04, beta=0.6, release=0.6).rollout(start(), g)
-    m = GraspFalloff()
-    assert m.fit([session(g, truth)]) == dict(sigma=0.04, beta=0.6, release=0.6) and m.fit_info["train_m1_cm"] < 1e-9
-    assert np.abs(GraspFalloff(**m.fit([session(g, truth)])).rollout(start(), g) - truth).max() < 1e-12
+    s = session(g, truth)
+    (a, st, dep), = departures(s)
+    assert (a, st) == (0, 25) and 56 <= dep <= 57, dep  # the fingertip leaves its hold just after the partial opening
+    f, loss = fit_release([s])
+    assert f == 0.65 and loss[0.65] == abs(55 - dep) and loss[None] == 75 - dep and loss[0.4] == dep - 40, (f, loss)
+    m = GraspFalloff()  # every model takes the fitted threshold, then fits its own numbers
+    assert m.fit([s]) == dict(sigma=0.04, beta=0.6, release=0.65) and m.fit_info["train_m1_cm"] < 1e-9
+    m = RigidFollow()
+    p = m.fit([s])
+    D = RigidFollow(release=0.65).held_shift(start(), g)
+    dc = truth.mean(1) - truth[0].mean(0)
+    assert p["release"] == 0.65 and np.isclose(p["alpha"], (D * dc).sum() / (D * D).sum()), p
+    assert PivotFalloff().fit([s])["release"] == 0.65
 
 
 def rot(theta, axis="y"):
@@ -251,6 +259,16 @@ def test_pivot_equals_grasp_falloff_without_body_motion():
             assert np.abs(b3 - b2).max() < 1e-12
 
 
+def test_pivot_centroid_carries_over_grasps():
+    from models.pivot_falloff import body
+    from models.grasp import tip_shift
+    for g in (gripper(TWO), regrasp()):
+        gr = grasps(g, cube())
+        _, c = body(g, cube().mean(0), gr, alpha=0.3, gamma=0.0)
+        want = cube().mean(0) + 0.3 * sum(tip_shift(g, a, s, e) for a, s, e in gr)  # B1's closed form
+        assert np.abs(c - want).max() < 1e-12
+
+
 def test_pivot_sequential_turns():
     """One arm turns the cube 30 degrees (grasp 25-45), lets go and slides on along the surface while open, then
     grasps again while still moving (55-75) and turns it 20 degrees more: the body keeps the first turn, the second
@@ -283,10 +301,27 @@ def test_pivot_recovers_rigid_rotation_about_the_centroid():
     m = PivotFalloff()
     p = m.fit([session(*turning((0,)))])
     assert p["gamma"] == 1.0 and p["alpha"] == 0.0 and m.fit_info["train_m1_cm"] < 1e-7, (p, m.fit_info)
+    assert p["tilt_keep"] == 1.0  # a yaw: nothing to settle, so the simpler setting is kept
+
+
+def test_pivot_settles_when_let_go():
+    c0 = cube().mean(0)
+    g, truth = turning((0, 90), axis="x")  # a pure tilt about the horizontal x axis, let go at frame 71
+    for keep in (0.0, 0.5):
+        pred = PivotFalloff(alpha=0.0, gamma=1.0, sigma=0.04, beta=0.5, tilt_keep=keep).rollout(start(), g)
+        assert np.abs(pred[:71] - truth[:71]).max() < 1e-9  # held: unchanged
+        back = np.einsum("ij,nj->ni", rot(np.radians([60.0 * keep]), "x")[0], cube() - c0) + c0
+        assert np.abs(pred[71:] - back).max() < 1e-9, keep  # let go: the tilt falls back to `keep` of itself
+    g, truth = turning((0,), axis="y")  # a pure yaw stays
+    pred = PivotFalloff(alpha=0.0, gamma=1.0, sigma=0.04, beta=0.5, tilt_keep=0.0, shift_keep=0.0).rollout(start(), g)
+    assert np.abs(pred - truth).max() < 1e-9
+    drag = [arm((0.025, 0.025), 25, 61, (0.05, 0.02, 0), (30, 50))]  # drags 5 cm along x and lifts 2 cm
+    pred = PivotFalloff(alpha=0.4, gamma=0.0, sigma=0.04, beta=0.0, tilt_keep=0.25, shift_keep=0.5).rollout(start(), gripper(drag))
+    assert np.abs(pred[61:] - (cube() + 0.4 * np.array([0.5 * 0.05, 0.25 * 0.02, 0]))).max() < 1e-12  # body only (beta 0)
 
 
 def test_pivot_recovers_parameters():
-    want = dict(alpha=0.4, gamma=0.75, sigma=0.04, beta=0.6, release=None)
+    want = dict(alpha=0.4, gamma=0.75, tilt_keep=0.25, shift_keep=0.5, sigma=0.04, beta=0.6, release=None)
     train = []
     for g in (gripper(ONE), gripper(TWO), turning((0,), 40.0)[0]):
         train.append(session(g, PivotFalloff(**want).rollout(start(), g)))

@@ -23,8 +23,21 @@ TOP_FRAC = 0.05
 OUT = HERE / "out"
 
 
+def load_cached(obj, ep):
+    """Session from a compact cache file (cache_export.py), or None if there is none."""
+    import json
+    import os
+    cache = os.environ.get("NODES_CACHE")
+    f = Path(cache) / f"{obj}_ep{ep}.npz" if cache else None
+    if not f or not f.exists():
+        return None
+    z = np.load(f, allow_pickle=False)
+    return d360.Session(obj, ep, z["points"].astype(np.float64), z["tips"], z["rots"], z["openings"], bool(z["bimanual"]),
+                        int(z["fps"]), json.loads(str(z["events"])))
+
+
 def load(ep):
-    return d360.load_session(OBJ, ep)
+    return load_cached(OBJ, ep) or d360.load_session(OBJ, ep)
 
 
 def window_start(s):

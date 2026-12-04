@@ -2,7 +2,7 @@
 
 Usage (from deform360/): .venv/bin/python -I scripts/compare_routes.py
 Reads results/<model>/<mode>_test<k>.json (evaluate.py; the C2 and C3 controls of real models are stored
-inside, under "swap" and "idle") and ../routes/*/pred/<variant>/<mode>_test<k>.json (score_pred.py; controls
+inside, under "swap" and "idle") and ../routes/*/pred/<variant>/<mode>_test<k>.score.json (score_pred.py; controls
 are the variants `<variant>.swap` and `<variant>.idle`). Rows that read the truth (the reference ladder's
 oracle rows, a file whose meta has "oracle": true, or a `<variant>.floor` representation floor) are shown
 as ceilings and controls, without a claim level.
@@ -12,6 +12,7 @@ control. It cannot see section 6 (no leak, headline named in advance, ...) or th
 marked provisional.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ ROUTES = ROOT.parent / "routes"
 ALL = [e for v in d360.MODES.values() for e in v]
 MODE_OF = {e: m for m, v in d360.MODES.items() for e in v}
 CONTROLS = (".swap", ".idle")
+NAME = re.compile(r"(onearm|twoarm)_test\d+\.score\.json")
 # identity columns, and what replaces them for a route without point identity (SCORING.md section 7)
 POS, MOT, GRASP = "pos_skill", "motion_skill", "grasp_skill"
 CLOUD_FOR = {POS: "chamfer_skill", MOT: "cloud_motion_skill", GRASP: "grasp_cover_skill"}
@@ -51,6 +53,8 @@ def load():
             if c in r:
                 rows.setdefault(("baseline", f"{r['model']}.{c}"), {})[r["test_session"]] = dict(r[c], identity=True)
     for p in sorted(ROUTES.glob("*/pred/*/*.json")):
+        if not NAME.fullmatch(p.name):  # only score_pred.py's files; routes keep other JSON there too
+            continue
         r = json.loads(p.read_text())
         key = (r["route"], r["variant"])
         rows.setdefault(key, {})[r["test_session"]] = r

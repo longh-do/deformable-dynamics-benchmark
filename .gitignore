@@ -9,12 +9,14 @@
 /deform360/*
 !/deform360/scripts/
 !/deform360/tests/
+!/deform360/modal_eval.py
 
 /routes/*
 !/routes/SCORING.md
 !/routes/judge/
 !/routes/nodes/
 !/routes/3dws/
+!/routes/springs/
 
 /routes/judge/scores/
 
@@ -23,6 +25,13 @@
 !/routes/nodes/*.sh
 !/routes/nodes/checks/
 !/routes/nodes/tests/
+!/routes/nodes/dev/
+/routes/nodes/dev/*
+!/routes/nodes/dev/*.py
+
+/routes/springs/*
+!/routes/springs/*.py
+!/routes/springs/tests/
 
 /routes/3dws/*
 !/routes/3dws/.gitignore
