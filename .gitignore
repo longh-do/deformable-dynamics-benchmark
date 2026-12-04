@@ -31,6 +31,7 @@
 !/routes/3dws/ws360/
 !/routes/3dws/tools/
 !/routes/3dws/tests/
+!/routes/3dws/vendor/
 
 __pycache__/
 .pytest_cache/
